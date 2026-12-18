@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>AutoPost Control</title>
+<style>
+:root{--bg:#0f1115;--card:#181b22;--line:#272b35;--txt:#e8eaf0;--mut:#8b91a0;--acc:#6c8cff;--ok:#3ecf8e;--err:#ff5d6c;--warn:#ffb84d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font:15px system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{display:flex;justify-content:space-between;align-items:center;padding:16px 18px;position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);z-index:5}
+h1{font-size:18px;margin:0}
+main{padding:16px;max-width:640px;margin:auto;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.row{display:flex;gap:10px;align-items:center}
+label{display:block;font-size:12px;color:var(--mut);margin:10px 0 4px}
+input,select{width:100%;background:#0f1115;color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:11px;font-size:15px}
+button{border:0;border-radius:12px;padding:13px 16px;font-size:15px;font-weight:600;color:#fff;background:var(--acc);cursor:pointer}
+button.ghost{background:transparent;border:1px solid var(--line);color:var(--txt);padding:8px 12px}
+button.big{width:100%;padding:18px;font-size:17px;background:linear-gradient(135deg,#6c8cff,#a46cff)}
+button:disabled{opacity:.5}
+.day h3{margin:0 0 6px;font-size:14px;color:var(--acc)}
+.day .row>*:first-child{flex:1}.day .row>*:last-child{width:80px}
+.badge{display:inline-block;padding:4px 10px;border-radius:20px;font-size:13px;font-weight:600}
+.success{background:#3ecf8e22;color:var(--ok)}.failure,.cancelled{background:#ff5d6c22;color:var(--err)}
+.in_progress,.queued{background:#ffb84d22;color:var(--warn)}.none{background:#8b91a022;color:var(--mut)}
+.mut{color:var(--mut);font-size:13px}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#272b35;padding:12px 18px;border-radius:12px;opacity:0;transition:.3s;pointer-events:none;max-width:90%;text-align:center}
+#toast.show{opacity:1}
+.modal{position:fixed;inset:0;background:#000b;display:none;align-items:center;justify-content:center;padding:16px;z-index:10}
+.modal.open{display:flex}.modal .card{width:100%;max-width:440px}
+</style>
+</head>
+<body>
+<header><h1>🤖 AutoPost Control</h1><button class="ghost" onclick="openSettings()">⚙️ Settings</button></header>
+<main>
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <b>Latest Run</b><button class="ghost" onclick="loadStatus()">↻</button>
+    </div>
+    <p style="margin:12px 0 4px"><span id="stBadge" class="badge none">Unknown</span></p>
+    <div class="mut" id="stTime">—</div>
+  </div>
+
+  <button class="big" id="postBtn" onclick="postNow()">🚀 Post Now (Test Run)</button>
+
+  <div class="card">
+    <b>Weekly Schedule</b>
+    <label>Caption Language</label>
+    <select id="lang"><option>Hinglish</option><option>Hindi</option><option>English</option></select>
+  </div>
+  <div id="days" style="display:grid;gap:14px"></div>
+  <button id="saveBtn" onclick="saveSchedule()">💾 Save Schedule</button>
+  <p class="mut" style="text-align:center">Daily auto-post runs at 9:00 AM IST (set in the workflow file).</p>
+</main>
+
+<div class="modal" id="modal"><div class="card">
+  <h3 style="margin-top:0">GitHub Setup</h3>
+  <label>GitHub Username</label><input id="u" autocapitalize="none">
+  <label>Repository Name</label><input id="r" autocapitalize="none">
+  <label>Personal Access Token (repo + workflow)</label><input id="t" type="password">
+  <div class="row" style="margin-top:16px">
+    <button style="flex:1" onclick="saveSettings()">Save & Connect</button>
+    <button class="ghost" onclick="closeSettings()">Cancel</button>
+  </div>
+</div></div>
+<div id="toast"></div>
+
+<script>
+const DAYS=["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"];
+const $=id=>document.getElementById(id);
+let cfg=JSON.parse(localStorage.getItem("autopost_cfg")||"{}");
+let sha=null, schedule=null, branch=cfg.branch||"main", poll=null;
+
+function toast(m){const t=$("toast");t.textContent=m;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),3000)}
+function openSettings(){$("u").value=cfg.u||"";$("r").value=cfg.r||"";$("t").value=cfg.t||"";$("modal").classList.add("open")}
+function closeSettings(){$("modal").classList.remove("open")}
+function saveSettings(){
+  cfg={u:$("u").value.trim(),r:$("r").value.trim(),t:$("t").value.trim()};
+  if(!cfg.u||!cfg.r||!cfg.t)return toast("Fill all fields");
+  localStorage.setItem("autopost_cfg",JSON.stringify(cfg));
+  closeSettings();init();
+}
+async function gh(path,opts={}){
+  const res=await fetch(`https://api.github.com/repos/${cfg.u}/${cfg.r}${path}`,{...opts,headers:{
+    Authorization:`Bearer ${cfg.t}`,Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28","Content-Type":"application/json"}});
+  if(res.status===204)return {};
+  const data=await res.json().catch(()=>({}));
+  if(!res.ok)throw new Error(data.message||("HTTP "+res.status));
+  return data;
+}
+const b64d=s=>new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\n/g,"")),c=>c.charCodeAt(0)));
+const b64e=s=>{const b=new TextEncoder().encode(s);let x="";b.forEach(c=>x+=String.fromCharCode(c));return btoa(x)};
+
+function renderDays(){
+  $("lang").value=schedule.language||"Hinglish";
+  $("days").innerHTML=DAYS.map(d=>{
+    const v=schedule.days[d]||{topic:"",image_count:5};
+    return `<div class="card day"><h3>${d}</h3><div class="row">
+      <input id="t_${d}" value="${v.topic.replace(/"/g,"&quot;")}" placeholder="Topic">
+      <input id="c_${d}" type="number" min="1" max="10" value="${v.image_count}"></div></div>`}).join("");
+}
+async function loadSchedule(){
+  try{
+    const repo=await gh("");branch=repo.default_branch;cfg.branch=branch;
+    const f=await gh(`/contents/schedule.json?ref=${branch}`);
+    sha=f.sha;schedule=JSON.parse(b64d(f.content));renderDays();
+  }catch(e){toast("Load failed: "+e.message)}
+}
+async function saveSchedule(){
+  if(!schedule)return toast("Schedule not loaded");
+  const out={language:$("lang").value,days:{}};
+  for(const d of DAYS){
+    let n=parseInt($("c_"+d).value,10);if(isNaN(n))n=5;n=Math.max(1,Math.min(10,n));
+    out.days[d]={topic:$("t_"+d).value.trim()||"General Facts",image_count:n};
+  }
+  $("saveBtn").disabled=true;
+  try{
+    const r=await gh("/contents/schedule.json",{method:"PUT",body:JSON.stringify({
+      message:"Update schedule from app",content:b64e(JSON.stringify(out,null,2)+"\n"),sha,branch})});
+    sha=r.content.sha;schedule=out;toast("✅ Schedule saved to GitHub");
+  }catch(e){toast("Save failed: "+e.message)}
+  $("saveBtn").disabled=false;
+}
+async function postNow(){
+  $("postBtn").disabled=true;
+  try{
+    await gh("/actions/workflows/daily_post.yml/dispatches",{method:"POST",body:JSON.stringify({ref:branch})});
+    toast("🚀 Workflow triggered!");
+    setTimeout(loadStatus,5000);
+  }catch(e){toast("Trigger failed: "+e.message)}
+  $("postBtn").disabled=false;
+}
+async function loadStatus(){
+  clearTimeout(poll);
+  try{
+    const d=await gh("/actions/workflows/daily_post.yml/runs?per_page=1");
+    const run=d.workflow_runs&&d.workflow_runs[0];
+    if(!run){$("stBadge").className="badge none";$("stBadge").textContent="No runs yet";$("stTime").textContent="—";return}
+    const key=run.status==="completed"?run.conclusion:run.status;
+    const label={success:"✅ Success",failure:"❌ Failed",cancelled:"⚠️ Cancelled",in_progress:"⏳ In Progress",queued:"⏳ Queued"}[key]||key;
+    $("stBadge").className="badge "+key;$("stBadge").textContent=label;
+    $("stTime").textContent=new Date(run.updated_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"})+" IST";
+    if(run.status!=="completed")poll=setTimeout(loadStatus,10000);
+  }catch(e){$("stTime").textContent=e.message}
+}
+function init(){
+  if(!cfg.u||!cfg.r||!cfg.t){openSettings();return}
+  loadSchedule();loadStatus();
+}
+init();
+</script>
+</body>
+</html>
